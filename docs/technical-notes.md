@@ -1,17 +1,17 @@
 # Technical Notes
 
-This document contains technical details, architectural decisions, and internal mechanics of the `genie-atlas` preset.
+This document describes architectural decisions and internal mechanics of `@dashkite/genie-atlas`.
 
-### Atlas Sky Preset Integration
+### Browser Preset & `cdn@sky` Integration
 
-The preset automatically integrates with the `@dashkite/atlas/presets/sky` preset. This provides a baseline configuration for resolving modules from a CDN.
+`@dashkite/genie-atlas` delegates import map generation to `@dashkite/atlas` using `@dashkite/atlas/presets/browser` (`["application", "cdn@sky", "local@default", "cdn@unpkg"]`) and `platform: "browser"`. Prioritizing `cdn@sky` ahead of `local@default` and `cdn@unpkg` ensures that `@dashkite/*` browser dependencies with `.sky/hashes.yaml` manifests resolve to their per-file content-hashed URLs on the Sky module CDN while third-party `node_modules` packages fall back to `cdn@unpkg`.
 
-By default, the provider is set to `"jsdelivr"`, ensuring that bare module imports are successfully mapped to the jsDelivr CDN. The origin is pulled from the internal configuration, establishing the core module namespace (`drn:origin/modules/dashkite/com`).
+### Runtime `drn:` Origin Resolution
+
+`src/configuration.yaml` specifies `provider: drn:origin/modules/dashkite/com`, and `genie-atlas/genie.yaml` sets `drn: glob: []` so `genie-drn` does not rewrite `src/configuration.yaml` with build-machine development URLs when `@dashkite/genie-atlas` itself is compiled.
+
+Instead, `resolveOrigin` resolves `options.origin ? configuration.provider` at `atlas:generate` execution time via `@dashkite/drn` and `@dashkite/drn-sky`, always defaulting `context.mode` to `"production"` unless explicitly overridden in `options.drn`. In production mode, `drn:origin/modules/dashkite/com` resolves deterministically to `"https://modules.dashkite.com"` with zero AWS network calls. `configureSkyResolver` computes the effective `origin`, `root` (`Path.resolve(options.root ? cwd)`), `strict` (`false` default), and `scope` (`"@dashkite"` default), compares all four fields against the currently registered `"cdn@sky"` resolver, and re-registers a fresh `Resolvers.Sky` instance whenever any field differs—preventing `origin`, `root`, `strict`, or `scope` overrides from leaking into subsequent default runs.
 
 ### Masonry Transformation Pipeline
 
-The generation process relies on a Masonry pipeline to handle the file operations. The `atlas:generate` command is defined as a Masonry stream that globs the target files, reads their contents into the pipeline, transforms the contents by applying the `@dashkite/masonry-atlas` plugin with the provided options, and writes the modified files back to their original locations.
-
-### Genie Preset Strategy
-
-This package operates as a Genie preset rather than a traditional library. By installing it as a development dependency, it becomes automatically available to the Genie task runner. Instead of requiring creators to manually import and initialize the module within a build script, the preset automatically exports an initialization function that receives the `Genie` context. It then defines the `atlas:generate` command and hooks it directly into the task lifecycle, configuring it to execute automatically after the standard `build` command.
+`atlas:generate` is defined as a lazy Masonry pipeline (`M.glob` $\to$ `M.read` $\to$ `M.tr` $\to$ `M.write`). Wrapping `@dashkite/masonry-atlas` inside `transform` ensures `buildAtlasOptions` runs only when `atlas:generate` is invoked, passing the `{ entries, map }` object expected by `@dashkite/masonry-atlas`.

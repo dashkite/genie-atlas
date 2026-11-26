@@ -1,30 +1,41 @@
 # Recipes
 
-This document provides task-oriented guides for creators working with the `genie-atlas` preset.
+This document provides task-oriented guides for working with the `@dashkite/genie-atlas` preset.
 
 ## Generating Import Maps for a Build
 
-This guide demonstrates how to configure the preset to generate import maps for a browser build. The preset automates the process of injecting import maps into HTML files by tapping into the build lifecycle.
-
-To enable the generation of import maps, configure the `atlas` section in the `genie.yaml` file. The primary setting is the `target` or `targets`, which specifies the HTML files where the import map will be injected.
+To inject an import map into your browser HTML shell after every `npx genie build`, configure the `atlas` section in `genie.yaml`:
 
 ```yaml
 atlas:
-  target: "build/browser/src/index.html"
+  target: "./build/browser/src/index.html"
+  entries:
+    - "./build/browser/src/index.js"
 ```
 
-### 1. Define the Targets
-
-Specify the target files that should receive the import map. The preset reads these options during initialization.
-
-### 2. Execute the Build
-
-Once configured, the preset automatically hooks the `atlas:generate` command to run after the standard `build` command. There is no need to invoke it manually unless generating the map independently is required. 
-
-To run the complete build process, including the import map generation, execute the standard build command:
+1. `genie-atlas` hooks `atlas:generate` after `build`, resolving `@dashkite/*` browser dependencies from `https://modules.dashkite.com` (`cdn@sky`) via `drn:origin/modules/dashkite/com` in `production` mode and third-party packages via `cdn@unpkg`.
+2. Run the standard build command:
 
 ```bash
 npx genie build
 ```
 
-The import map will be generated and injected into the specified target files.
+The generated `<script type="importmap">` element is inserted or updated inside `<head>` of each matched target HTML file.
+
+## Targeting a Custom Sky Origin or Strict Validation
+
+To resolve against a non-default Sky module CDN origin (or enforce strict `.sky/hashes.yaml` checks for `@dashkite/*` browser dependencies), set `origin`, `drn`, or `strict` in `genie.yaml`:
+
+```yaml
+atlas:
+  target: "./build/browser/src/index.html"
+  entries:
+    - "./build/browser/src/index.js"
+  origin: "drn:origin/modules/dashkite/com"
+  drn:
+    mode: "development"
+    region: "us-east-1"
+  strict: true
+```
+
+When `drn.mode` is omitted, `genie-atlas` always defaults `mode` to `"production"`, resolving `drn:origin/modules/dashkite/com` to `"https://modules.dashkite.com"` without AWS lookups.

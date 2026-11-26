@@ -10,7 +10,7 @@ The `genie-atlas` package is a preset for the Genie task runner that automates t
 
 - Defines the `atlas:generate` task for creating import maps.
 - Automatically hooks `atlas:generate` to execute after the `build` task.
-- Integrates with the Atlas Sky preset for module resolution.
+- Integrates with `@dashkite/atlas/presets/browser` (`cdn@sky`) and resolves `drn:origin/modules/dashkite/com` in production mode.
 - Configurable via the project `genie.yaml` configuration.
 
 ## Installation
@@ -34,6 +34,7 @@ atlas:
 
 ## Other Resources
 
+- [Interfaces](docs/interfaces.md)
 - [Recipes](docs/recipes.md)
 - [Reference](docs/reference.md)
 - [Technical Notes](docs/technical-notes.md)

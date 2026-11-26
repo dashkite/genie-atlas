@@ -7,3 +7,6 @@ yaml:
     node:
       - preset: js
         glob: "src/**/*.yaml"
+
+drn:
+  glob: []
