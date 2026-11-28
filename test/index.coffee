@@ -4,9 +4,15 @@ import print from "@dashkite/amen-console"
 import FS from "node:fs/promises"
 import Path from "node:path"
 import OS from "node:os"
+import * as DRN from "@dashkite/drn"
 import * as Genie from "@dashkite/genie"
 import { Resolvers } from "@dashkite/atlas"
-import preset, { resolveOrigin, buildAtlasOptions } from "../src/index"
+import configuration from "../src/configuration"
+import preset, {
+  resolveOrigin
+  buildAtlasOptions
+  generateImportMap
+} from "../src/index"
 
 createQueue = ->
   pending = Promise.resolve()
@@ -16,6 +22,32 @@ createQueue = ->
     next
 
 enqueue = createQueue()
+
+DRN.register
+  type: "test:origin"
+  template: "drn:test:origin/{name}"
+  apply: ({ name }, { mode, region }) ->
+    "https://#{name}.#{mode}.#{region}.example.com/"
+
+withEnv = ( overrides, action ) ->
+  previous = {}
+  for key, value of overrides
+    if Object.hasOwn process.env, key
+      previous[ key ] = process.env[ key ]
+    else
+      previous[ key ] = undefined
+    if value?
+      process.env[ key ] = value
+    else
+      delete process.env[ key ]
+  try
+    await action()
+  finally
+    for key, value of previous
+      if value?
+        process.env[ key ] = value
+      else
+        delete process.env[ key ]
 
 writeAlphaPackage = ( root ) ->
   alphaDir = Path.join root, "alpha"
@@ -133,8 +165,12 @@ withFixture = ( action ) ->
   finally
     await FS.rm root, recursive: true, force: true
 
-writeBrowserModule = ({ baseDir, pkgName, hash }) ->
-  pkgDir = Path.join baseDir, "node_modules", pkgName
+writeBrowserModule = ({ wsDir, appDir, pkgName, hash, published = false }) ->
+  shortName = ( pkgName.split "/" ).pop()
+  pkgDir = if published
+    Path.join appDir, "node_modules", pkgName
+  else
+    Path.join wsDir, shortName
   browserSrc = Path.join pkgDir, "build", "browser", "src"
   await FS.mkdir browserSrc, recursive: true
   manifest = JSON.stringify
@@ -150,20 +186,26 @@ writeBrowserModule = ({ baseDir, pkgName, hash }) ->
     await FS.mkdir ( Path.join pkgDir, ".sky" ), recursive: true
     await FS.writeFile ( Path.join pkgDir, ".sky", "hashes.yaml" ),
       "build/browser/src/index.js: #{hash}\n"
+  if !published
+    linkPath = Path.join appDir, "node_modules", pkgName
+    await FS.mkdir ( Path.dirname linkPath ), recursive: true
+    await FS.symlink pkgDir, linkPath, "dir"
   pkgDir
 
 setupScopedFixture = ({ root, name, imports }) ->
-  appDir = Path.join root, name
+  wsDir = Path.join root, name
+  appDir = Path.join wsDir, "app"
   appSrc = Path.join appDir, "build", "browser", "src"
   await FS.mkdir appSrc, recursive: true
   dependencies = {}
   lines = []
   for item in imports
-    await writeBrowserModule {
-      baseDir: appDir
+    await writeBrowserModule
+      wsDir: wsDir
+      appDir: appDir
       pkgName: item.pkgName
       hash: item.hash
-    }
+      published: item.published ? false
     dependencies[ item.pkgName ] = "1.0.0"
     lines.push "import '#{item.pkgName}';"
   manifest = JSON.stringify
@@ -197,103 +239,397 @@ do ->
         assert buildTask?, "Expected build hook target to exist"
         assert buildTask.after.includes "atlas:generate"
 
-    test "resolves drn:origin/modules/dashkite/com in production mode", ->
-      resolved = await resolveOrigin "drn:origin/modules/dashkite/com"
-      assert.equal resolved, "https://modules.dashkite.com"
-      custom = await resolveOrigin "https://cdn.example.com/"
-      assert.equal custom, "https://cdn.example.com"
+    test "resolves configuration.yaml origin in production mode", ->
+      await enqueue ->
+        assert.equal configuration.provider, "drn:origin/modules/dashkite/com"
+
+        explicit = await resolveOrigin "drn:origin/modules/dashkite/com",
+          mode: "production"
+        assert.equal explicit, "https://modules.dashkite.com"
+
+        fromConfig = await resolveOrigin undefined,
+          mode: "production"
+        assert.equal fromConfig, "https://modules.dashkite.com"
+
+        fromEnv = await withEnv { mode: "production", AWS_REGION: undefined },
+          -> await resolveOrigin "drn:origin/modules/dashkite/com"
+        assert.equal fromEnv, "https://modules.dashkite.com"
+
+        custom = await resolveOrigin "https://cdn.example.com/"
+        assert.equal custom, "https://cdn.example.com"
+
+    test "falls back to structured default specifier for non-string value", ->
+      await enqueue ->
+        expected = await DRN.resolve {
+          type: "origin"
+          name: "modules"
+          namespace: "dashkite"
+          tld: "com"
+        }, { mode: "production", region: "us-east-1" }
+
+        fromFalse = await resolveOrigin false, mode: "production"
+        assert.equal fromFalse, expected
+
+        fromNumber = await withEnv
+          mode: "production"
+          AWS_REGION: undefined
+        , -> await resolveOrigin 42
+        assert.equal fromNumber, expected
+
+        fromObject = await resolveOrigin {}, mode: "production"
+        assert.equal fromObject, expected
+
+        error = null
+        try
+          await resolveOrigin false,
+            mode: "development"
+            region: ""
+        catch err
+          error = err
+        assert error?, "Expected DRN.resolve failure for invalid region"
+        assert error.message.includes "Domain resolution requires"
+
+    test "defaults DRN context to mode=development and region=us-east-1", ->
+      await enqueue ->
+        testOriginDrn = DRN.encode
+          type: "test:origin"
+          name: "modules"
+
+        await withEnv { mode: undefined, AWS_REGION: undefined }, ->
+          resolved = await resolveOrigin testOriginDrn
+          assert.equal resolved,
+            "https://modules.development.us-east-1.example.com"
+
+        await withEnv { mode: "staging", AWS_REGION: "us-west-2" }, ->
+          fromEnv = await resolveOrigin testOriginDrn
+          assert.equal fromEnv,
+            "https://modules.staging.us-west-2.example.com"
+
+          overridden = await resolveOrigin testOriginDrn,
+            mode: "production"
+            region: "eu-west-1"
+          assert.equal overridden,
+            "https://modules.production.eu-west-1.example.com"
 
     test "generates and injects importmap HTML via atlas:generate", ->
       await enqueue ->
+        testOriginDrn = DRN.encode
+          type: "test:origin"
+          name: "modules"
+
         await withFixture ( appDir ) ->
-          map = await runGeneration appDir
-          assertGeneratedMap map, "https://modules.dashkite.com"
+          prodMap = await runGeneration appDir,
+            drn: { mode: "production" }
+          assertGeneratedMap prodMap, "https://modules.dashkite.com"
+
+          await withEnv { mode: undefined, AWS_REGION: undefined }, ->
+            devMap = await runGeneration appDir,
+              origin: testOriginDrn
+            assertGeneratedMap devMap,
+              "https://modules.development.us-east-1.example.com"
 
     test "supports custom resolved DRN origin without leaking state", ->
       await enqueue ->
-        await withFixture ( appDir ) ->
-          customMap = await runGeneration appDir,
-            origin: "drn:origin/modules/example/com"
-          assertGeneratedMap customMap, "https://modules.example.com"
+        customOriginDrn = DRN.encode
+          type: "origin"
+          name: "modules"
+          namespace: "example"
+          tld: "com"
 
-          defaultMap = await runGeneration appDir
-          assertGeneratedMap defaultMap, "https://modules.dashkite.com"
+        await withEnv { mode: "production" }, ->
+          await withFixture ( appDir ) ->
+            customMap = await runGeneration appDir,
+              origin: customOriginDrn
+            assertGeneratedMap customMap, "https://modules.example.com"
+
+            defaultMap = await runGeneration appDir
+            assertGeneratedMap defaultMap, "https://modules.dashkite.com"
 
     test "resets strict, scope, and root when returning to default options",
       ->
         await enqueue ->
-          root = await FS.mkdtemp Path.join OS.tmpdir(), "genie-atlas-reset-"
+          await withEnv { mode: "production" }, ->
+            root = await FS.mkdtemp Path.join OS.tmpdir(), "genie-atlas-reset-"
+            try
+              fixture1 = await setupScopedFixture
+                root: root
+                name: "fixture1"
+                imports: [{ pkgName: "@custom/beta", hash: "CustomHash1" }]
+              fixture2 = await setupScopedFixture
+                root: root
+                name: "fixture2"
+                imports: [
+                  { pkgName: "@dashkite/alpha", hash: "AlphaHash2" }
+                  { pkgName: "@dashkite/missing", hash: null, published: true }
+                  {
+                    pkgName: "@custom/beta"
+                    hash: "CustomHash2"
+                    published: true
+                  }
+                ]
+              fixture3 = await setupScopedFixture
+                root: root
+                name: "fixture3"
+                imports: [{ pkgName: "@dashkite/alpha", hash: "AlphaHash3" }]
+
+              productionOrigin = "https://modules.dashkite.com"
+
+              map1 = await runGeneration fixture1,
+                origin: productionOrigin
+                strict: true
+                scope: "@custom"
+                root: fixture1
+              assertSkyState
+                origin: productionOrigin
+                root: fixture1
+                strict: true
+                scope: "@custom"
+              assert.equal map1.imports[ "@custom/beta" ],
+                "#{productionOrigin}/@custom/beta/CustomHash1/" +
+                "build/browser/src/index.js"
+
+              map2 = await runGeneration fixture2
+              assertSkyState
+                origin: productionOrigin
+                root: fixture2
+                strict: false
+                scope: "@dashkite"
+              assert.equal map2.imports[ "@dashkite/alpha" ],
+                "#{productionOrigin}/@dashkite/alpha/AlphaHash2/" +
+                "build/browser/src/index.js"
+              assert.equal map2.imports[ "@dashkite/missing" ],
+                "https://unpkg.com/@dashkite/missing@1.0.0/" +
+                "build/browser/src/index.js"
+              assert.equal map2.imports[ "@custom/beta" ],
+                "https://unpkg.com/@custom/beta@1.0.0/" +
+                "build/browser/src/index.js"
+
+              await buildAtlasOptions
+                strict: true
+                scope: "@custom"
+                root: fixture1
+              assertSkyState
+                origin: productionOrigin
+                root: fixture1
+                strict: true
+                scope: "@custom"
+
+              map3 = await runGeneration fixture3
+              assertSkyState
+                origin: productionOrigin
+                root: fixture3
+                strict: false
+                scope: "@dashkite"
+              assert.equal map3.imports[ "@dashkite/alpha" ],
+                "#{productionOrigin}/@dashkite/alpha/AlphaHash3/" +
+                "build/browser/src/index.js"
+            finally
+              await FS.rm root, recursive: true, force: true
+
+    test "generates import map programmatically with drn and top-level mode",
+      ->
+        await enqueue ->
+          await withFixture ( appDir ) ->
+            map = await generateImportMap
+              cwd: appDir
+              entries: [ "./build/browser/src/main.js" ]
+              drn: { mode: "production" }
+            assertGeneratedMap map, "https://modules.dashkite.com"
+
+            topLevelMap = await generateImportMap
+              cwd: appDir
+              entries: [ "./build/browser/src/main.js" ]
+              mode: "production"
+              region: "us-east-1"
+            assertGeneratedMap topLevelMap, "https://modules.dashkite.com"
+
+    test "supports custom entries, source, platform, and strict mode", ->
+      await enqueue ->
+        root = await FS.mkdtemp Path.join OS.tmpdir(), "genie-atlas-api-"
+        try
+          alphaDir = await writeAlphaPackage root
+          appDir = Path.join root, "custom-app"
+          sourceDir = Path.join appDir, "dist", "client"
+          scopeDir = Path.join appDir, "node_modules", "@dashkite"
+          await FS.mkdir sourceDir, recursive: true
+          await FS.mkdir scopeDir, recursive: true
+          await FS.symlink alphaDir, ( Path.join scopeDir, "alpha" ), "dir"
+          await FS.writeFile ( Path.join appDir, "package.json" ),
+            JSON.stringify
+              name: "custom-app"
+              version: "0.1.0"
+              dependencies:
+                "@dashkite/alpha": "link:../alpha"
+          await FS.writeFile ( Path.join sourceDir, "boot.js" ),
+            "import { main } from '@dashkite/alpha';\nconsole.log(main());\n"
+
+          map = await generateImportMap
+            cwd: appDir
+            source: "dist/client"
+            entry: "./boot.js"
+            drn: { mode: "production" }
+            platform: "browser"
+            conditions: [ "browser", "import" ]
+            strict: true
+          alphaBase = "https://modules.dashkite.com/@dashkite/alpha"
+          indexUrl = "#{alphaBase}/HIndex01/build/browser/src/index.js"
+          assert.equal map.imports[ "@dashkite/alpha" ], indexUrl
+          assert map.scopes[ indexUrl ]?,
+            "Expected scope bindings for @dashkite/alpha"
+
+          unhashedDir = Path.join root, "nohash"
+          await FS.mkdir ( Path.join unhashedDir, "build", "browser", "src" ),
+            recursive: true
+          await FS.writeFile ( Path.join unhashedDir, "package.json" ),
+            JSON.stringify
+              name: "@dashkite/nohash"
+              version: "1.0.0"
+              exports:
+                ".":
+                  browser: "./build/browser/src/index.js"
+          await FS.writeFile (
+            Path.join unhashedDir, "build", "browser", "src", "index.js"
+          ), "export const ok = true;\n"
+          await FS.symlink unhashedDir,
+            ( Path.join scopeDir, "nohash" ), "dir"
+          await FS.writeFile ( Path.join sourceDir, "strict-fail.js" ),
+            "import { ok } from '@dashkite/nohash';\nconsole.log(ok);\n"
+
+          strictError = null
           try
-            fixture1 = await setupScopedFixture
-              root: root
-              name: "fixture1"
-              imports: [{ pkgName: "@custom/beta", hash: "CustomHash1" }]
-            fixture2 = await setupScopedFixture
-              root: root
-              name: "fixture2"
-              imports: [
-                { pkgName: "@dashkite/alpha", hash: "AlphaHash2" }
-                { pkgName: "@dashkite/missing", hash: null }
-                { pkgName: "@custom/beta", hash: "CustomHash2" }
-              ]
-            fixture3 = await setupScopedFixture
-              root: root
-              name: "fixture3"
-              imports: [{ pkgName: "@dashkite/alpha", hash: "AlphaHash3" }]
-
-            defaultOrigin = "https://modules.dashkite.com"
-
-            map1 = await runGeneration fixture1,
-              origin: defaultOrigin
+            await generateImportMap
+              cwd: appDir
+              source: "dist/client"
+              entries: [ "./strict-fail.js" ]
+              drn: { mode: "production" }
               strict: true
-              scope: "@custom"
-              root: fixture1
-            assertSkyState
-              origin: defaultOrigin
-              root: fixture1
-              strict: true
-              scope: "@custom"
-            assert.equal map1.imports[ "@custom/beta" ],
-              "#{defaultOrigin}/@custom/beta/CustomHash1/" +
-              "build/browser/src/index.js"
+          catch err
+            strictError = err
+          assert strictError?, "Expected strict mode to reject missing hashes"
+        finally
+          await FS.rm root, recursive: true, force: true
 
-            map2 = await runGeneration fixture2
-            assertSkyState
-              origin: defaultOrigin
-              root: fixture2
-              strict: false
+    test "resolves CJS packages via cdn@esm through updated atlas", ->
+      await enqueue ->
+        root = await FS.mkdtemp Path.join OS.tmpdir(), "genie-atlas-esm-"
+        try
+          alphaDir = await writeAlphaPackage root
+          appDir = Path.join root, "esm-app"
+          appSrc = Path.join appDir, "build", "browser", "src"
+          scopeDir = Path.join appDir, "node_modules", "@dashkite"
+          cjsMainDir = Path.join appDir, "node_modules", "pluralize"
+          cjsSubDir = Path.join appDir, "node_modules", "cjs-helper"
+          await FS.mkdir appSrc, recursive: true
+          await FS.mkdir scopeDir, recursive: true
+          await FS.symlink alphaDir, ( Path.join scopeDir, "alpha" ), "dir"
+          await FS.mkdir cjsMainDir, recursive: true
+          await FS.mkdir ( Path.join cjsSubDir, "lib" ), recursive: true
+
+          await FS.writeFile ( Path.join cjsMainDir, "package.json" ),
+            JSON.stringify
+              name: "pluralize"
+              version: "8.0.0"
+              main: "pluralize.js"
+          await FS.writeFile ( Path.join cjsMainDir, "pluralize.js" ),
+            "module.exports = function (word) { return word + 's'; };\n"
+
+          await FS.writeFile ( Path.join cjsSubDir, "package.json" ),
+            JSON.stringify
+              name: "cjs-helper"
+              version: "1.2.3"
+              main: "index.js"
+          await FS.writeFile ( Path.join cjsSubDir, "index.js" ),
+            "module.exports = require('./lib/format');\n"
+          await FS.writeFile ( Path.join cjsSubDir, "lib", "format.js" ),
+            "module.exports = function (v) { return String(v); };\n"
+
+          await FS.writeFile ( Path.join appDir, "package.json" ),
+            JSON.stringify
+              name: "esm-app"
+              version: "0.1.0"
+              dependencies:
+                "@dashkite/alpha": "link:../alpha"
+                "pluralize": "8.0.0"
+                "cjs-helper": "1.2.3"
+          entrySource =
+            "import { main } from '@dashkite/alpha';\n" +
+            "import pluralize from 'pluralize';\n" +
+            "import format from 'cjs-helper/lib/format';\n" +
+            "console.log(main(), pluralize('post'), format(1));\n"
+          await FS.writeFile ( Path.join appSrc, "main.js" ), entrySource
+
+          map = await generateImportMap
+            cwd: appDir
+            entries: [ "./build/browser/src/main.js" ]
+            drn: { mode: "production" }
+            resolvers: [ "application", "cdn@sky", "cdn@esm" ]
+
+          assert.equal map.imports[ "@dashkite/alpha" ],
+            "https://modules.dashkite.com/@dashkite/alpha/" +
+            "HIndex01/build/browser/src/index.js"
+          assert.equal map.imports[ "pluralize" ],
+            "https://esm.sh/pluralize@8.0.0/pluralize.js"
+          assert.equal map.imports[ "cjs-helper/lib/format" ],
+            "https://esm.sh/cjs-helper@1.2.3/lib/format.js"
+        finally
+          await FS.rm root, recursive: true, force: true
+
+    test "serializes concurrent generateImportMap calls cleanly", ->
+      await enqueue ->
+        root = await FS.mkdtemp Path.join OS.tmpdir(), "genie-atlas-conc-"
+        try
+          fixtureA = await setupScopedFixture
+            root: root
+            name: "app-a"
+            imports: [{ pkgName: "@custom/one", hash: "HashOne01" }]
+          fixtureB = await setupScopedFixture
+            root: root
+            name: "app-b"
+            imports: [{ pkgName: "@dashkite/two", hash: "HashTwo02" }]
+          fixtureMissing = await setupScopedFixture
+            root: root
+            name: "app-missing"
+            imports: [{ pkgName: "@dashkite/nohash", hash: null }]
+
+          originA = "https://cdn-a.example.com"
+          originB = "https://modules.dashkite.com"
+
+          failingCall = do ->
+            try
+              await generateImportMap
+                cwd: fixtureMissing
+                entries: [ "./build/browser/src/main.js" ]
+                origin: originB
+                strict: true
+              null
+            catch err
+              err
+
+          [ mapA, errResult, mapB ] = await Promise.all [
+            generateImportMap
+              cwd: fixtureA
+              entries: [ "./build/browser/src/main.js" ]
+              origin: originA
+              scope: "@custom"
+              strict: true
+              root: fixtureA
+            failingCall
+            generateImportMap
+              cwd: fixtureB
+              entries: [ "./build/browser/src/main.js" ]
+              drn: { mode: "production" }
               scope: "@dashkite"
-            assert.equal map2.imports[ "@dashkite/alpha" ],
-              "#{defaultOrigin}/@dashkite/alpha/AlphaHash2/" +
-              "build/browser/src/index.js"
-            assert.equal map2.imports[ "@dashkite/missing" ],
-              "https://unpkg.com/@dashkite/missing@1.0.0/" +
-              "build/browser/src/index.js"
-            assert.equal map2.imports[ "@custom/beta" ],
-              "https://unpkg.com/@custom/beta@1.0.0/" +
-              "build/browser/src/index.js"
-
-            await buildAtlasOptions
-              strict: true
-              scope: "@custom"
-              root: fixture1
-            assertSkyState
-              origin: defaultOrigin
-              root: fixture1
-              strict: true
-              scope: "@custom"
-
-            map3 = await runGeneration fixture3
-            assertSkyState
-              origin: defaultOrigin
-              root: fixture3
               strict: false
-              scope: "@dashkite"
-            assert.equal map3.imports[ "@dashkite/alpha" ],
-              "#{defaultOrigin}/@dashkite/alpha/AlphaHash3/" +
-              "build/browser/src/index.js"
-          finally
-            await FS.rm root, recursive: true, force: true
+              root: fixtureB
+          ]
+
+          assert errResult?, "Expected failing strict call to reject"
+          assert.equal mapA.imports[ "@custom/one" ],
+            "#{originA}/@custom/one/HashOne01/build/browser/src/index.js"
+          assert.equal mapB.imports[ "@dashkite/two" ],
+            "#{originB}/@dashkite/two/HashTwo02/build/browser/src/index.js"
+        finally
+          await FS.rm root, recursive: true, force: true
   ]
 
   process.exit if success then 0 else 1

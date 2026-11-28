@@ -20,13 +20,19 @@ Default export invoked by `@dashkite/genie`. Reads `Genie.get "atlas"` merged wi
 
 $resolveOrigin: [value, drnOptions] \dashrightarrow string$
 
-Resolves `value` (falling back to `configuration.provider`, `"drn:origin/modules/dashkite/com"`). If the value is a `drn:` URI, resolves it via `@dashkite/drn` and `@dashkite/drn-sky` with `{ mode: "production", ...drnOptions }`, returning `"https://modules.dashkite.com"` in production mode. Trailing slashes are stripped.
+Resolves `value` (falling back to `configuration.provider`, `"drn:origin/modules/dashkite/com"`). If the value is a `drn:` URI, resolves it via `@dashkite/drn` and `@dashkite/drn-sky` with `{ mode: process.env.mode ? "development", region: process.env.AWS_REGION ? "us-east-1", ...drnOptions }`, returning the environment-matched Sky origin (such as `"https://modules-<address>.dashkite.com"` in `development` mode or `"https://modules.dashkite.com"` in `production` mode). Non-DRN strings are returned directly; non-string values fall back to resolving `{ type: "origin", name: "modules", namespace: "dashkite", tld: "com" }` via `@dashkite/drn` with the same context. Trailing slashes are stripped.
 
 ### `buildAtlasOptions`
 
 $buildAtlasOptions: [options] \dashrightarrow \{ entries, map \}$
 
-Merges `options` over `src/defaults.yaml`, resolves `origin`, compares all effective Sky resolver fields (`origin`, `root`, `strict`, `scope`) against the registered `"cdn@sky"` resolver (re-registering a fresh `Resolvers.Sky` instance whenever any field differs, including resets to defaults), and returns `{ entries, map }` matching `@dashkite/masonry-atlas`.
+Merges `options` over `src/defaults.yaml`, resolves `origin` (accepting `drn` or top-level `mode` / `region`), compares all effective Sky resolver fields (`origin`, `root`, `strict`, `scope`) against the registered `"cdn@sky"` resolver (re-registering a fresh `Resolvers.Sky` instance whenever any field differs, including resets to defaults), and returns `{ entries, map }` matching `@dashkite/masonry-atlas`.
+
+### `generateImportMap`
+
+$generateImportMap: [options] \dashrightarrow \{ imports, scopes \}$
+
+Programmatic entrypoint that resolves `options` using the same defaults, DRN context (`drn` / `{ mode, region }`), `entries` / `entry`, `cwd`, `source`, `origin`, `strict`, `scope`, `root`, `resolvers`, `platform`, `conditions`, `external`, and `map` normalization as `buildAtlasOptions`, serializes `"cdn@sky"` configuration together with `@dashkite/atlas`'s `generate`, and returns the generated `{ imports, scopes }` import map object directly.
 
 ## Configuration
 
@@ -38,11 +44,11 @@ $string \mid Array\langle string \rangle$
 
 Glob pattern or array of patterns specifying the HTML files to process. Defaults to `"./build/browser/src/index.html"`.
 
-### `entries`
+### `entries` / `entry`
 
-$Array\langle string \rangle$
+$Array\langle string \rangle \mid string$
 
-Entry point files for import map generation. Defaults to `["./build/browser/src/index.js"]`.
+Entry point file(s) for import map generation. `entries` defaults to `["./build/browser/src/index.js"]`; programmatic callers may also pass a singular `entry` string when `entries` is omitted.
 
 ### `origin`
 
@@ -50,11 +56,11 @@ $string$
 
 Sky module CDN origin URL or `drn:` URI. Defaults to `configuration.provider` (`"drn:origin/modules/dashkite/com"`).
 
-### `drn`
+### `drn` / `mode` / `region`
 
-$Object$
+$Object$ / $string$ / $string$
 
-Optional context overrides passed to `@dashkite/drn` `resolve` (for example, `{ mode: "development", region: "us-east-1" }`). Defaults `mode` to `"production"`.
+Optional context overrides passed to `@dashkite/drn` `resolve` (for example, `drn: { mode: "production", region: "us-east-1" }` or top-level `mode: "production"`, `region: "us-east-1"`, with `drn` taking precedence if both are provided). Defaults to `{ mode: process.env.mode ? "development", region: process.env.AWS_REGION ? "us-east-1" }`.
 
 ### `strict`
 

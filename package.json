@@ -45,6 +45,7 @@
     "@dashkite/atlas": "link:../atlas",
     "@dashkite/drn": "link:../drn",
     "@dashkite/drn-sky": "link:../drn-sky",
+    "@dashkite/joy": "link:../joy",
     "@dashkite/masonry": "0.25.14",
     "@dashkite/masonry-atlas": "link:../masonry-atlas"
   }

@@ -10,7 +10,9 @@ The `genie-atlas` package is a preset for the Genie task runner that automates t
 
 - Defines the `atlas:generate` task for creating import maps.
 - Automatically hooks `atlas:generate` to execute after the `build` task.
-- Integrates with `@dashkite/atlas/presets/browser` (`cdn@sky`) and resolves `drn:origin/modules/dashkite/com` in production mode.
+- Exports a programmatic [`generateImportMap`](docs/reference.md#generateimportmap) API for host-side tools to generate `{ imports, scopes }` objects directly without HTML targets.
+- Integrates with `@dashkite/atlas/presets/browser` (`cdn@sky`) and resolves `drn:origin/modules/dashkite/com` using `{ mode: process.env.mode ? "development", region: process.env.AWS_REGION ? "us-east-1", ...drn }`.
+- Serializes `"cdn@sky"` registration and `Atlas.generate` execution so concurrent calls remain isolated.
 - Configurable via the project `genie.yaml` configuration.
 
 ## Installation
@@ -30,6 +32,17 @@ Configure the plugin in the `genie.yaml` and define the Atlas options.
 ```yaml
 atlas:
   target: "build/browser/src/index.html"
+```
+
+For host-side programmatic import map generation (for example, staging a shared `import-map.json` without modifying HTML files), call `generateImportMap`:
+
+```coffee
+import { generateImportMap } from "@dashkite/genie-atlas"
+
+importMap = await generateImportMap
+  cwd: process.cwd()
+  entries: [ "./build/browser/src/index.js" ]
+  drn: { mode: "development", region: "us-east-1" }
 ```
 
 ## Other Resources
