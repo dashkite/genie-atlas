@@ -233,11 +233,19 @@ do ->
         Genie.set "atlas", target: "./build/browser/src/index.html"
         preset Genie
         task = Genie.lookup "atlas:generate"
+        serveTask = Genie.lookup "atlas:serve"
+        stopTask = Genie.lookup "atlas:stop"
         buildTask = Genie.lookup "build"
+        testTask = Genie.lookup "test"
         assert task?, "Expected atlas:generate task to be defined"
+        assert serveTask?, "Expected atlas:serve task to be defined"
+        assert stopTask?, "Expected atlas:stop task to be defined"
         assert.equal task.actions.length, 1
         assert buildTask?, "Expected build hook target to exist"
+        assert testTask?, "Expected test hook target to exist"
         assert buildTask.after.includes "atlas:generate"
+        assert testTask.before.includes "atlas:serve"
+        assert testTask.after.includes "atlas:stop"
 
     test "resolves configuration.yaml origin in production mode", ->
       await enqueue ->
@@ -630,6 +638,141 @@ do ->
             "#{originB}/@dashkite/two/HashTwo02/build/browser/src/index.js"
         finally
           await FS.rm root, recursive: true, force: true
+
+    test "serves local modules, HTML importmap, and /import-map.json " +
+        "during test hook lifecycle", ->
+      await enqueue ->
+        await withFixture ( appDir ) ->
+          outsideFile = Path.join ( Path.dirname appDir ), "secret.txt"
+          await FS.writeFile outsideFile, "top-secret"
+          escapeLink = Path.join appDir, "build", "browser", "escape.js"
+          await FS.symlink outsideFile, escapeLink
+          pluralizeDir = Path.join appDir, "node_modules", "pluralize"
+          await FS.mkdir pluralizeDir, recursive: true
+          await FS.writeFile ( Path.join pluralizeDir, "package.json" ),
+            JSON.stringify {
+              name: "pluralize"
+              version: "8.0.0"
+              main: "pluralize.js"
+            }
+          await FS.writeFile ( Path.join pluralizeDir, "pluralize.js" ),
+            "this.pluralize = function (w) { return w + 's'; };\n"
+          mainPath = Path.join appDir, "build", "browser", "src", "main.js"
+          existingMain = await FS.readFile mainPath, "utf8"
+          await FS.writeFile mainPath,
+            "import pluralize from 'pluralize';\n" +
+            "import './local-util';\n" +
+            existingMain
+          await FS.writeFile (
+            Path.join appDir, "build", "browser", "src", "local-util.js"
+          ), "export const util = 42;\n"
+
+          prevUrl = process.env.ATLAS_URL
+          Genie.set "atlas",
+            cwd: appDir
+            build: "./build/browser"
+            targets: [ "./build/browser/src/index.html" ]
+            entries: [ "./build/browser/src/main.js" ]
+          preset Genie
+
+          Genie.define "build", -> return
+          observedOrigin = null
+          Genie.define "test", "build", ->
+            observedOrigin = process.env.ATLAS_URL
+            assert ( observedOrigin?.startsWith "http://127.0.0.1:" ),
+              "Expected ATLAS_URL during test run"
+
+            optRes = await fetch "#{observedOrigin}/import-map.json",
+              method: "OPTIONS"
+            assert.equal optRes.status, 204
+            allowOrigin = optRes.headers.get "access-control-allow-origin"
+            assert.equal allowOrigin, "*"
+
+            mapRes = await fetch "#{observedOrigin}/import-map.json"
+            assert.equal mapRes.status, 200
+            mapJson = await mapRes.json()
+            alphaUrl = mapJson.imports[ "@dashkite/alpha" ]
+            pluralUrl = mapJson.imports[ "pluralize" ]
+            assert ( alphaUrl?.startsWith "#{observedOrigin}/__modules/" ),
+              "Expected local __modules URL for @dashkite/alpha"
+            assert ( pluralUrl?.startsWith "#{observedOrigin}/__modules/" ),
+              "Expected local __modules URL for pluralize"
+
+            htmlRes = await fetch "#{observedOrigin}/src/index.html"
+            assert.equal htmlRes.status, 200
+            htmlText = await htmlRes.text()
+            assert ( htmlText.includes observedOrigin ),
+              "Expected local origin injected into HTML importmap"
+
+            alphaRes = await fetch alphaUrl
+            assert.equal alphaRes.status, 200
+            alphaText = await alphaRes.text()
+            assert ( alphaText.includes "export const main" )
+
+            pluralRes = await fetch pluralUrl
+            assert.equal pluralRes.status, 200
+            pluralText = await pluralRes.text()
+            assert ( pluralText.includes "export default scope.pluralize;" )
+
+            extRedirect = await fetch "#{observedOrigin}/src/local-util",
+              redirect: "manual"
+            assert.equal extRedirect.status, 302
+            redirectLoc = extRedirect.headers.get "location"
+            assert.equal redirectLoc, "/src/local-util.js"
+
+            favRes = await fetch "#{observedOrigin}/favicon.ico"
+            assert.equal favRes.status, 204
+
+            badUriRes = await fetch "#{observedOrigin}/__modules/%E0%A4%A/a.js"
+            assert.equal badUriRes.status, 400
+
+            dotUrl =
+              "#{observedOrigin}/__modules/@dashkite--alpha@1.2.3/%2e%2e/x.js"
+            dotRes = await fetch dotUrl
+            assert.equal dotRes.status, 403
+
+            unknownUrl =
+              "#{observedOrigin}/__modules/missing--pkg@0.0.0/index.js"
+            unknownPkg = await fetch unknownUrl
+            assert.equal unknownPkg.status, 404
+
+            symlinkEscape = await fetch "#{observedOrigin}/escape.js"
+            assert.equal symlinkEscape.status, 403
+
+          await Genie.run "test"
+          assert.equal process.env.ATLAS_URL, prevUrl
+
+    test "warms /import-map.json during test hook even when target is []", ->
+      await enqueue ->
+        await withFixture ( appDir ) ->
+          helperEntry = Path.join appDir, "test-entry.mjs"
+          await FS.writeFile helperEntry,
+            "export * from './build/browser/src/main.js';\n"
+          Genie.set "atlas",
+            cwd: appDir
+            build: "./build/browser"
+            target: []
+            entries: [ "./test-entry.mjs" ]
+          preset Genie
+          Genie.define "build", -> return
+          Genie.define "test", "build", ->
+            origin = process.env.ATLAS_URL
+            res = await fetch "#{origin}/import-map.json"
+            assert.equal res.status, 200
+            body = await res.json()
+            alphaTarget = body.imports[ "@dashkite/alpha" ]
+            assert ( alphaTarget?.startsWith "#{origin}/__modules/" )
+            appEntryRes = await fetch "#{origin}/__app/test-entry.mjs"
+            assert.equal appEntryRes.status, 200
+            runnerUrl = "#{origin}/__runner?entry=/src/main.js"
+            runnerRes = await fetch runnerUrl
+            assert.equal runnerRes.status, 200
+            runnerHtml = await runnerRes.text()
+            assert ( runnerHtml.includes "src=\"/src/main.js\"" )
+            assert ( runnerHtml.includes "type=\"importmap\"" )
+            badRunner = await fetch "#{origin}/__runner?entry=//evil.example"
+            assert.equal badRunner.status, 400
+          await Genie.run "test"
   ]
 
   process.exit if success then 0 else 1

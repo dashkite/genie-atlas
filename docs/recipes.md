@@ -59,3 +59,11 @@ importMap = await generateImportMap
 ```
 
 Concurrent calls to `generateImportMap` are automatically serialized around `"cdn@sky"` registration and `Atlas.generate`, so separate callers targeting different modes, origins, roots, or scopes never interfere with one another.
+
+## Running Offline Browser Tests (`genie test`)
+
+When `@dashkite/genie-atlas` is listed in `devDependencies`, running `pnpm test` (`npx genie test`) automatically starts `atlas:serve` before `build` $\to$ `atlas:generate` and exposes `process.env.ATLAS_URL` to the test runner:
+
+- **Headless module runner suites**: Set `atlas.target: []` and `atlas.entries: ["./build/browser/test/client/index.js"]` in `genie.yaml` and navigate `@dashkite/mimic` directly to `"#{process.env.ATLAS_URL}/__runner?entry=/test/client/index.js"`.
+- **Static / Pug HTML suites**: Configure `atlas.build`, `atlas.target`, and `atlas.entries` in `genie.yaml` and navigate `@dashkite/mimic` directly to `"#{process.env.ATLAS_URL}/test/..."`.
+- **Dynamic in-memory HTML suites**: Set `atlas.target: []` and `atlas.entries` in `genie.yaml`, fetch `"#{process.env.ATLAS_URL}/import-map.json"`, and inject `<script type="importmap">` into each generated HTML page.

@@ -6,15 +6,23 @@ This document provides a comprehensive reference for the commands, functions, an
 
 ### `atlas:generate`
 
-Registers a Masonry asset pipeline that globs target HTML files (`target` / `targets`), reads each file, invokes `@dashkite/masonry-atlas` with `{ entries, map }`, injects or replaces `<script type="importmap">`, and writes the updated HTML file back to disk. Automatically hooked via `Genie.after "build", "atlas:generate"`.
+Registers a Masonry asset pipeline that globs target HTML files (`target` / `targets`), reads each file, invokes `@dashkite/masonry-atlas` with `{ entries, map }`, injects or replaces `<script type="importmap">`, and writes the updated HTML file back to disk. Automatically hooked via `Genie.after "build", "atlas:generate"`. When `atlas:serve` is active during `genie test`, `atlas:generate` resolves all imports against the local `process.env.ATLAS_URL` HTTP server and pre-warms `GET /import-map.json` even when `target` is `[]`.
+
+### `atlas:serve`
+
+Starts an in-process CORS-enabled (`Access-Control-Allow-Origin: *`) local HTTP server on `127.0.0.1` (`port` / `test.port`, defaulting to ephemeral `0` with `server.unref()`), sets `process.env.ATLAS_URL` for child test processes, and activates local test-mode import-map resolution. Automatically hooked via `Genie.before "test", "atlas:serve"`.
+
+### `atlas:stop`
+
+Closes the local HTTP module server started by `atlas:serve`, restores `process.env.ATLAS_URL`, and resets local test mode. Automatically hooked via `Genie.after "test", "atlas:stop"`.
 
 ## Functions
 
 ### `preset`
 
-$preset: [Genie] \to void$
+$preset: [Genie] \to \emptyset$
 
-Default export invoked by `@dashkite/genie`. Reads `Genie.get "atlas"` merged with `src/defaults.yaml`, defines `atlas:generate`, and schedules it after `build`.
+Default export invoked by `@dashkite/genie`. Reads `Genie.get "atlas"` merged with `src/defaults.yaml`, defines `atlas:generate`, `atlas:serve`, and `atlas:stop`, hooks `Genie.after "build", "atlas:generate"`, and hooks `Genie.before "test", "atlas:serve"` and `Genie.after "test", "atlas:stop"`.
 
 ### `resolveOrigin`
 
@@ -49,6 +57,18 @@ Glob pattern or array of patterns specifying the HTML files to process. Defaults
 $Array\langle string \rangle \mid string$
 
 Entry point file(s) for import map generation. `entries` defaults to `["./build/browser/src/index.js"]`; programmatic callers may also pass a singular `entry` string when `entries` is omitted.
+
+### `build`
+
+$string$
+
+Compiled browser asset root served at `/` by `atlas:serve` during `genie test` and stripped from `"application"` module paths. Defaults to `"./build/browser"`.
+
+### `port` / `test.port`
+
+$number$
+
+Optional TCP port on `127.0.0.1` for `atlas:serve` during `genie test`. Defaults to `0` (ephemeral OS-assigned port).
 
 ### `origin`
 
