@@ -1,6 +1,7 @@
 import FS from "node:fs/promises"
 import HTTP from "node:http"
 import Path from "node:path"
+import esbuild from "esbuild"
 import { AtlasURL, Resolvers } from "@dashkite/atlas"
 import { isString } from "@dashkite/joy/type"
 
@@ -203,7 +204,50 @@ hasDotTraversal = ( relPath ) ->
     segments = relPath.split "/"
     ( ".." in segments ) || ( "." in segments )
 
-wrapLegacyUmd = ( realPath, content ) ->
+cjsBundleCache = new Map()
+
+esmExportSource =
+  "(?:^|[\\r\\n;])\\s*export\\s*" +
+  "(?:default\\b|const\\b|let\\b|var\\b|function\\b|class\\b|async\\b|\\{|\\*)"
+esmExportPattern = new RegExp esmExportSource
+
+hasEsmSyntax = ( content ) ->
+  esmExportPattern.test content
+
+isLegacyNodeModuleJs = ( realPath, ext, content ) ->
+  ( ext in [ ".js", ".cjs" ]) &&
+    ( realPath.includes "#{Path.sep}node_modules#{Path.sep}" ) &&
+    !( realPath.endsWith "#{Path.sep}pluralize.js" ) &&
+    !( hasEsmSyntax content )
+
+buildCjsWrapperStdin = ( realPath ) ->
+  quoted = JSON.stringify realPath
+  contents: """
+    import mod from #{quoted};
+    const def = mod && mod.__esModule && "default" in mod ? mod.default : mod;
+    export default def;
+    export * from #{quoted};
+  """
+  resolveDir: Path.dirname realPath
+  loader: "js"
+
+bundleCommonJs = ( realPath ) ->
+  cached = cjsBundleCache.get realPath
+  if cached?
+    cached
+  else
+    result = await esbuild.build
+      stdin: buildCjsWrapperStdin realPath
+      bundle: true
+      write: false
+      format: "esm"
+      platform: "browser"
+      logLevel: "silent"
+    code = result.outputFiles[ 0 ].text
+    cjsBundleCache.set realPath, code
+    code
+
+transformServedText = ( realPath, ext, content ) ->
   if realPath.endsWith "#{Path.sep}pluralize.js"
     """
       const scope = {};
@@ -212,6 +256,8 @@ wrapLegacyUmd = ( realPath, content ) ->
       }).call(scope);
       export default scope.pluralize;
     """
+  else if isLegacyNodeModuleJs realPath, ext, content
+    await bundleCommonJs realPath
   else
     content
 
@@ -219,7 +265,7 @@ readServedPayload = ( realPath ) ->
   ext = Path.extname realPath
   if Object.hasOwn textMimeTypes, ext
     raw = await FS.readFile realPath, "utf8"
-    body: wrapLegacyUmd realPath, raw
+    body: await transformServedText realPath, ext, raw
     contentType: textMimeTypes[ ext ]
   else
     body: await FS.readFile realPath

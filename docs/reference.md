@@ -10,7 +10,7 @@ Registers a Masonry asset pipeline that globs target HTML files (`target` / `tar
 
 ### `atlas:serve`
 
-Starts an in-process CORS-enabled (`Access-Control-Allow-Origin: *`) local HTTP server on `127.0.0.1` (`port` / `test.port`, defaulting to ephemeral `0` with `server.unref()`), sets `process.env.ATLAS_URL` for child test processes, and activates local test-mode import-map resolution. Automatically hooked via `Genie.before "test", "atlas:serve"`.
+Starts an in-process CORS-enabled (`Access-Control-Allow-Origin: *`) local HTTP server on `127.0.0.1` (`port` / `test.port`, defaulting to ephemeral `0` with `server.unref()`), sets `process.env.ATLAS_URL` for child test processes, and activates local test-mode import-map resolution (serving all workspace and native-ESM modules 1-to-1 unbundled under `/__modules/` while automatically wrapping legacy CommonJS/UMD `node_modules` packages such as `pluralize.js` and `ajv` into memoized browser ES modules). Automatically hooked via `Genie.before "test", "atlas:serve"`.
 
 ### `atlas:stop`
 
@@ -86,7 +86,7 @@ Optional context overrides passed to `@dashkite/drn` `resolve` (for example, `dr
 
 $boolean$
 
-Forwarded to `Resolvers.Sky.make` when registering `"cdn@sky"`, causing missing `.sky/hashes.yaml` entries under `build/browser/` to throw during `match`.
+Forwarded to `Resolvers.Sky.make` when registering `"cdn@sky"`, requiring a valid `origin` at configuration time.
 
 ### `scope`
 

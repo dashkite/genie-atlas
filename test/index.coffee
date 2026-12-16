@@ -52,7 +52,6 @@ withEnv = ( overrides, action ) ->
 writeAlphaPackage = ( root ) ->
   alphaDir = Path.join root, "alpha"
   browserSrc = Path.join alphaDir, "build", "browser", "src"
-  await FS.mkdir ( Path.join alphaDir, ".sky" ), recursive: true
   await FS.mkdir ( Path.join browserSrc, "helpers" ), recursive: true
   manifest = JSON.stringify
     name: "@dashkite/alpha"
@@ -63,13 +62,6 @@ writeAlphaPackage = ( root ) ->
     imports:
       "#helpers/*": "./build/browser/src/helpers/*.js"
   await FS.writeFile ( Path.join alphaDir, "package.json" ), manifest
-  hashEntries = [
-    "build/browser/src/index.js: HIndex01"
-    "build/browser/src/handle.js: HHandl02"
-    "build/browser/src/helpers/once.js: HOnce003"
-  ]
-  await FS.writeFile ( Path.join alphaDir, ".sky", "hashes.yaml" ),
-    hashEntries.join "\n"
   indexSource =
     "import { handle } from './handle';\n" +
     "import { once } from '#helpers/once';\n" +
@@ -127,10 +119,10 @@ extractImportMap = ( html ) ->
 
 assertGeneratedMap = ( map, originBase ) ->
   alphaBase = "#{originBase}/@dashkite/alpha"
-  indexUrl = "#{alphaBase}/HIndex01/build/browser/src/index.js"
-  handleUrl = "#{alphaBase}/HHandl02/build/browser/src/handle.js"
-  onceUrl = "#{alphaBase}/HOnce003/build/browser/src/helpers/once.js"
-  normalizedHandle = "#{alphaBase}/HIndex01/build/browser/src/handle"
+  indexUrl = "#{alphaBase}/build/browser/src/index.js"
+  handleUrl = "#{alphaBase}/build/browser/src/handle.js"
+  onceUrl = "#{alphaBase}/build/browser/src/helpers/once.js"
+  normalizedHandle = "#{alphaBase}/build/browser/src/handle"
 
   assert.equal map.imports[ "@dashkite/alpha" ], indexUrl
   assert.equal map.imports[ "vendor-pkg" ],
@@ -165,7 +157,7 @@ withFixture = ( action ) ->
   finally
     await FS.rm root, recursive: true, force: true
 
-writeBrowserModule = ({ wsDir, appDir, pkgName, hash, published = false }) ->
+writeBrowserModule = ({ wsDir, appDir, pkgName, published = false }) ->
   shortName = ( pkgName.split "/" ).pop()
   pkgDir = if published
     Path.join appDir, "node_modules", pkgName
@@ -182,10 +174,6 @@ writeBrowserModule = ({ wsDir, appDir, pkgName, hash, published = false }) ->
   await FS.writeFile ( Path.join pkgDir, "package.json" ), manifest
   await FS.writeFile ( Path.join browserSrc, "index.js" ),
     "export const value = '#{pkgName}';\n"
-  if hash?
-    await FS.mkdir ( Path.join pkgDir, ".sky" ), recursive: true
-    await FS.writeFile ( Path.join pkgDir, ".sky", "hashes.yaml" ),
-      "build/browser/src/index.js: #{hash}\n"
   if !published
     linkPath = Path.join appDir, "node_modules", pkgName
     await FS.mkdir ( Path.dirname linkPath ), recursive: true
@@ -204,7 +192,6 @@ setupScopedFixture = ({ root, name, imports }) ->
       wsDir: wsDir
       appDir: appDir
       pkgName: item.pkgName
-      hash: item.hash
       published: item.published ? false
     dependencies[ item.pkgName ] = "1.0.0"
     lines.push "import '#{item.pkgName}';"
@@ -393,8 +380,7 @@ do ->
                 strict: true
                 scope: "@custom"
               assert.equal map1.imports[ "@custom/beta" ],
-                "#{productionOrigin}/@custom/beta/CustomHash1/" +
-                "build/browser/src/index.js"
+                "#{productionOrigin}/@custom/beta/build/browser/src/index.js"
 
               map2 = await runGeneration fixture2
               assertSkyState
@@ -403,8 +389,7 @@ do ->
                 strict: false
                 scope: "@dashkite"
               assert.equal map2.imports[ "@dashkite/alpha" ],
-                "#{productionOrigin}/@dashkite/alpha/AlphaHash2/" +
-                "build/browser/src/index.js"
+                "#{productionOrigin}/@dashkite/alpha/build/browser/src/index.js"
               assert.equal map2.imports[ "@dashkite/missing" ],
                 "https://unpkg.com/@dashkite/missing@1.0.0/" +
                 "build/browser/src/index.js"
@@ -429,8 +414,7 @@ do ->
                 strict: false
                 scope: "@dashkite"
               assert.equal map3.imports[ "@dashkite/alpha" ],
-                "#{productionOrigin}/@dashkite/alpha/AlphaHash3/" +
-                "build/browser/src/index.js"
+                "#{productionOrigin}/@dashkite/alpha/build/browser/src/index.js"
             finally
               await FS.rm root, recursive: true, force: true
 
@@ -480,7 +464,7 @@ do ->
             conditions: [ "browser", "import" ]
             strict: true
           alphaBase = "https://modules.dashkite.com/@dashkite/alpha"
-          indexUrl = "#{alphaBase}/HIndex01/build/browser/src/index.js"
+          indexUrl = "#{alphaBase}/build/browser/src/index.js"
           assert.equal map.imports[ "@dashkite/alpha" ], indexUrl
           assert map.scopes[ indexUrl ]?,
             "Expected scope bindings for @dashkite/alpha"
@@ -500,20 +484,18 @@ do ->
           ), "export const ok = true;\n"
           await FS.symlink unhashedDir,
             ( Path.join scopeDir, "nohash" ), "dir"
-          await FS.writeFile ( Path.join sourceDir, "strict-fail.js" ),
+          await FS.writeFile ( Path.join sourceDir, "nohash-entry.js" ),
             "import { ok } from '@dashkite/nohash';\nconsole.log(ok);\n"
 
-          strictError = null
-          try
-            await generateImportMap
-              cwd: appDir
-              source: "dist/client"
-              entries: [ "./strict-fail.js" ]
-              drn: { mode: "production" }
-              strict: true
-          catch err
-            strictError = err
-          assert strictError?, "Expected strict mode to reject missing hashes"
+          nohashMap = await generateImportMap
+            cwd: appDir
+            source: "dist/client"
+            entries: [ "./nohash-entry.js" ]
+            drn: { mode: "production" }
+            strict: true
+          assert.equal nohashMap.imports[ "@dashkite/nohash" ],
+            "https://modules.dashkite.com/@dashkite/nohash/" +
+            "build/browser/src/index.js"
         finally
           await FS.rm root, recursive: true, force: true
 
@@ -574,7 +556,7 @@ do ->
 
           assert.equal map.imports[ "@dashkite/alpha" ],
             "https://modules.dashkite.com/@dashkite/alpha/" +
-            "HIndex01/build/browser/src/index.js"
+            "build/browser/src/index.js"
           assert.equal map.imports[ "pluralize" ],
             "https://esm.sh/pluralize@8.0.0/pluralize.js"
           assert.equal map.imports[ "cjs-helper/lib/format" ],
@@ -606,7 +588,7 @@ do ->
             try
               await generateImportMap
                 cwd: fixtureMissing
-                entries: [ "./build/browser/src/main.js" ]
+                entries: [ "./build/browser/src/missing-entry.js" ]
                 origin: originB
                 strict: true
               null
@@ -631,11 +613,11 @@ do ->
               root: fixtureB
           ]
 
-          assert errResult?, "Expected failing strict call to reject"
+          assert errResult?, "Expected failing entry call to reject"
           assert.equal mapA.imports[ "@custom/one" ],
-            "#{originA}/@custom/one/HashOne01/build/browser/src/index.js"
+            "#{originA}/@custom/one/build/browser/src/index.js"
           assert.equal mapB.imports[ "@dashkite/two" ],
-            "#{originB}/@dashkite/two/HashTwo02/build/browser/src/index.js"
+            "#{originB}/@dashkite/two/build/browser/src/index.js"
         finally
           await FS.rm root, recursive: true, force: true
 
@@ -648,7 +630,9 @@ do ->
           escapeLink = Path.join appDir, "build", "browser", "escape.js"
           await FS.symlink outsideFile, escapeLink
           pluralizeDir = Path.join appDir, "node_modules", "pluralize"
+          cjsPkgDir = Path.join appDir, "node_modules", "cjs-multi"
           await FS.mkdir pluralizeDir, recursive: true
+          await FS.mkdir cjsPkgDir, recursive: true
           await FS.writeFile ( Path.join pluralizeDir, "package.json" ),
             JSON.stringify {
               name: "pluralize"
@@ -657,10 +641,22 @@ do ->
             }
           await FS.writeFile ( Path.join pluralizeDir, "pluralize.js" ),
             "this.pluralize = function (w) { return w + 's'; };\n"
+          await FS.writeFile ( Path.join cjsPkgDir, "package.json" ),
+            JSON.stringify {
+              name: "cjs-multi"
+              version: "1.0.0"
+              main: "index.js"
+            }
+          await FS.writeFile ( Path.join cjsPkgDir, "helper.js" ),
+            "exports.tag = function (v) { return '[' + v + ']'; };\n"
+          await FS.writeFile ( Path.join cjsPkgDir, "index.js" ),
+            "const { tag } = require('./helper');\n" +
+            "module.exports = function (v) { return tag(v); };\n"
           mainPath = Path.join appDir, "build", "browser", "src", "main.js"
           existingMain = await FS.readFile mainPath, "utf8"
           await FS.writeFile mainPath,
             "import pluralize from 'pluralize';\n" +
+            "import cjsMulti from 'cjs-multi';\n" +
             "import './local-util';\n" +
             existingMain
           await FS.writeFile (
@@ -713,6 +709,14 @@ do ->
             assert.equal pluralRes.status, 200
             pluralText = await pluralRes.text()
             assert ( pluralText.includes "export default scope.pluralize;" )
+
+            cjsUrl = mapJson.imports[ "cjs-multi" ]
+            assert ( cjsUrl?.startsWith "#{observedOrigin}/__modules/" )
+            cjsRes = await fetch cjsUrl
+            assert.equal cjsRes.status, 200
+            cjsText = await cjsRes.text()
+            assert ( cjsText.includes "export" ),
+              "Expected CommonJS node_modules package converted to ESM"
 
             extRedirect = await fetch "#{observedOrigin}/src/local-util",
               redirect: "manual"
